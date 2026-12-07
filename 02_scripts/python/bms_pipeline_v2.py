@@ -10,7 +10,7 @@ Pipeline:
      monotonic SOH
   5. Compare: Fresh / Aged-static (no adaptation) / Aged-adaptive
 
-Outputs -> <project>/04_results/adaptive_bms/
+Outputs -> 04_results/adaptive_bms/ (P45B) or 04_results/packs/<tag>/adaptive_bms/
 """
 
 import os
@@ -21,15 +21,36 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 # ── Settings ──────────────────────────────────────────────────────────────────
-BASE = os.environ.get("ESS_BASE", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))   # project root (ESS_Project_v2)
-DATA = os.path.join(BASE, "03_data", "simulink_exports")
-STREAMS = os.path.join(BASE, "03_data", "udp_streams")
-OUT = os.path.join(BASE, "04_results", "adaptive_bms")
+import ess_paths as ep    # all folders of ESS_Project_v2 (see ess_paths.py)
+BASE = ep.ROOT
+TAG = ep.current_tag()           # P45B, NCR, LFP or LFP_polynomial_OCV (from ESS_PACK / ESS_OCV / ESS_TAG)
+DATA = ep.data_dir(TAG)          # <Mode>_timeseries.csv
+STREAMS = ep.stream_dir(TAG)     # <Mode>_<fresh|aged>_stream.csv
+OUT = ep.results(TAG)            # seed-42 runs, summary.csv, ocv_fit.png
+
+
+def res(*p):
+    """Results folder of this pack: res("robustness"), res("revision2", "x.csv"), ..."""
+    return ep.results(TAG, *p)
+
 MODES = ["Eco", "Normal", "Sport"]
 
-N_S, N_P = 98, 30          # pack configuration
-Q_CELL = 4.493             # Ah, from setup_battery_component.m
-R0_CELL = 0.010            # Ohm, from setup_battery_component.m
+# Pack selection (ESS_PACK env var). P45B = original paper pack.
+PACKS = {
+    "P45B": dict(N_S=98, N_P=30, Q_CELL=4.493, R0_CELL=0.010, SLX="ESSSimulation.slx"),
+    # A123 ANR26650 LFP, 108S57P (Battery Builder, R0 and OCV vs SOC only, no thermal model).
+    # BMS nominal R0 = mean of the cell R0 table over 30-100 % SOC (14.8 mOhm) -> 15 mOhm.
+    # Panasonic NCR18650BD, 98S45P (Battery Builder, R0/OCV vs SOC only, no thermal model).
+    # BMS nominal R0 = mean of the cell R0 table over 30-100 % SOC (47.1 mOhm) -> 47 mOhm.
+    "NCR":  dict(N_S=98, N_P=45, Q_CELL=3.153, R0_CELL=0.047, SLX="ESSSimulation_NCR.slx"),
+    "LFP":  dict(N_S=108, N_P=57, Q_CELL=2.341, R0_CELL=0.015, SLX="ESSSimulation_LFP.slx"),
+}
+PACK = os.environ.get("ESS_PACK", "P45B")
+_pc = PACKS[PACK]
+N_S, N_P = _pc["N_S"], _pc["N_P"]   # pack configuration
+Q_CELL = _pc["Q_CELL"]             # Ah per cell
+R0_CELL = _pc["R0_CELL"]           # Ohm, BMS nominal series resistance
+SLX = _pc["SLX"]
 
 T_AGE = 300                # s, ageing injected here
 R0_FACTOR = 2.0            # resistance x2
@@ -80,10 +101,50 @@ class OCVCurve:
         return float(np.interp(v, self.vgrid, self.grid))
 
 
+class PchipOCV:
+    """Monotone piecewise-cubic (PCHIP) OCV(SOC) through 1 %-SOC bin medians of the
+    observed OCV, linear outside the fitted range. Used for flat/kinked curves (LFP)
+    where no monotonic polynomial of degree <= 3 fits."""
+    def __init__(self, soc, v, width=0.01):
+        from scipy.interpolate import PchipInterpolator
+        self.lo, self.hi = float(soc.min()), float(soc.max())
+        edges = np.arange(self.lo, self.hi + width, width)
+        idx = np.clip(np.digitize(soc, edges) - 1, 0, len(edges) - 2)
+        xs, ys = [], []
+        for b in np.unique(idx):
+            m = idx == b
+            xs.append(np.median(soc[m])); ys.append(np.median(v[m]))
+        xs, ys = np.array(xs), np.maximum.accumulate(np.array(ys))
+        ys = ys + np.arange(len(ys)) * 1e-6            # strictly increasing
+        self.f = PchipInterpolator(xs, ys, extrapolate=False)
+        self.df = self.f.derivative()
+        self.xlo, self.xhi = xs[0], xs[-1]
+        self.deg = "pchip"
+        self.grid = np.linspace(0.0, 1.0, 4001)
+        self.vgrid = np.maximum.accumulate(self(self.grid))
+
+    def slope(self, s):
+        return float(self.df(np.clip(s, self.xlo, self.xhi)))
+
+    def __call__(self, s):
+        s = np.asarray(s, dtype=float)
+        sc = np.clip(s, self.xlo, self.xhi)
+        v = self.f(sc)
+        v = v + np.where(s < self.xlo, (s - self.xlo) * self.df(self.xlo), 0.0)
+        v = v + np.where(s > self.xhi, (s - self.xhi) * self.df(self.xhi), 0.0)
+        return v
+
+    def inverse(self, v):
+        return float(np.interp(v, self.vgrid, self.grid))
+
+
+OCV_METHOD = os.environ.get("ESS_OCV", "poly")      # "poly" (paper, eq. 5) or "pchip"
+
+
 def identify_ocv(fresh):
     soc = np.concatenate([d["soc"].values for d in fresh.values()])
     ocv_obs = np.concatenate([(d["V"] + d["I"] * R0_CELL).values for d in fresh.values()])
-    return OCVCurve(soc, ocv_obs)
+    return PchipOCV(soc, ocv_obs) if OCV_METHOD == "pchip" else OCVCurve(soc, ocv_obs)
 
 
 def make_aged(d, ocv):
@@ -140,7 +201,8 @@ class AdaptiveBMS:
         soc_prior = self.soc - I_prev * dt / (3600 * self.Q_eff)
         V_pred = self.ocv(soc_prior) - I * self.R0_eff - self.Vp
         ev = V - V_pred
-        slope = max(float(np.polyval(self.ocv.dc, np.clip(soc_prior, self.ocv.lo, self.ocv.hi))), 0.1)
+        slope = max(self.ocv.slope(soc_prior) if hasattr(self.ocv, "slope") else
+                    float(np.polyval(self.ocv.dc, np.clip(soc_prior, self.ocv.lo, self.ocv.hi))), 0.1)
         self.soc = float(np.clip(soc_prior + self.L * ev / slope, 0, 1))   # ev/slope = implied SOC error
         a = np.exp(-dt / self.tau1)
         self.Vp = a * self.Vp + self.R1 * (1 - a) * I

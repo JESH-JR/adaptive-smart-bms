@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 import os
 
 # ── PATHS ─────────────────────────────────────────────────────────────────────
-BASE = os.environ.get("ESS_BASE", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))   # project root (ESS_Project_v2)
+BASE = os.environ.get("ESS_ROOT", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))   # project root (ESS_Project_v2)
 TRAIN_MAT = os.path.join(BASE, "03_data", "datasets", "lg_hg2_data", "Train", "TRAIN_LGHG2@n10degC_to_25degC_Norm_5Inputs.mat")
 OUT_DIR   = os.path.join(BASE, "04_results", "xai_soc_lghg2")
 os.makedirs(OUT_DIR, exist_ok=True)

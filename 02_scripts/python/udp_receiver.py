@@ -17,7 +17,7 @@ import bms_pipeline_v2 as bp
 HOST, PORT = "127.0.0.1", 5005
 FMT = "<7d"
 IDLE_TIMEOUT = 30          # s without packets (after the first) -> stop
-LIVE = os.path.join(bp.BASE, "04_results", "live_udp")
+LIVE = bp.res("live")
 LOG = os.path.join(LIVE, "live_stream.csv")
 COLS = ["seq", "t", "V_cell", "I_cell", "T", "SOC_true", "SOC_est", "R0_est_mOhm",
         "Q_est_Ah", "DM", "drift", "SOH", "latency_ms", "proc_ms", "lost_total"]

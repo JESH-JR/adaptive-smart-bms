@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
-BASE = os.environ.get("ESS_BASE", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))   # project root (ESS_Project_v2)
+BASE = os.environ.get("ESS_ROOT", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))   # project root (ESS_Project_v2)
 RES = os.path.join(BASE, "04_results", "adaptive_bms")
 XAI = os.path.join(BASE, "04_results", "xai_soc_lghg2")
 IMP = os.path.join(BASE, "04_results", "imputation")

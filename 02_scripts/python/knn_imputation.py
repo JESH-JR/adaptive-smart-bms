@@ -8,10 +8,11 @@ bursts, 5/10/20 %), then reconstructs them with:
   - KNN + temporal context (also uses neighbouring samples, +/- 2 steps)
   - Hybrid (linear by default; KNN + context only for gaps of >= 3 missing
             samples in pack current, the spiky signal SOC counting depends on)
-Outputs -> <project>/04_results/imputation/
+Outputs -> 04_results/imputation[_can|_sensors]/ (P45B) or 04_results/packs/<tag>/...
 """
 
 import os
+import sys
 import numpy as np
 import pandas as pd
 from sklearn.impute import KNNImputer
@@ -19,11 +20,21 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-BASE = os.environ.get("ESS_BASE", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))   # project root (ESS_Project_v2)
-DATA = os.path.join(BASE, "03_data", "simulink_exports")
-OUT = os.path.join(BASE, "04_results", "imputation")
+import ess_paths as ep
+TAG = ep.current_tag()
+BASE = ep.ROOT
+DATA = ep.data_dir(TAG)
 MODES = ["Eco", "Normal", "Sport"]
-CHANNELS = ["Voltage_V", "Current_A", "SOC_pct", "Speed_ms"]
+# --sensors: benchmark only the channels a BMS actually measures (voltage, current)
+# --can: voltage and current plus vehicle speed, which a BMS can read from the CAN bus
+SENSORS_ONLY = "--sensors" in sys.argv
+WITH_CAN = "--can" in sys.argv
+if SENSORS_ONLY:
+    CHANNELS, OUT = ["Voltage_V", "Current_A"], ep.results(TAG, "imputation_sensors")
+elif WITH_CAN:
+    CHANNELS, OUT = ["Voltage_V", "Current_A", "Speed_ms"], ep.results(TAG, "imputation_can")
+else:
+    CHANNELS, OUT = ["Voltage_V", "Current_A", "SOC_pct", "Speed_ms"], ep.results(TAG, "imputation")
 FAST = ["Current_A"]                      # spiky signal -> KNN + context for long gaps
 MIN_GAP = 3                               # gaps of >= 3 missing samples use KNN
 RATES = [0.05, 0.10, 0.20]
@@ -134,7 +145,7 @@ if __name__ == "__main__":
 
     print("[3/3] Saving plots...")
     units = {"Voltage_V": "V (pack)", "Current_A": "A (pack)", "SOC_pct": "%", "Speed_ms": "m/s"}
-    fig, axs = plt.subplots(2, 4, figsize=(16, 7))
+    fig, axs = plt.subplots(2, len(CHANNELS), figsize=(4 * len(CHANNELS), 7), squeeze=False)
     for r, pattern in enumerate(PATTERNS):
         for j, c in enumerate(CHANNELS):
             s = summ.loc[(pattern, c), list(METHODS)]

@@ -24,7 +24,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-BASE = os.environ.get("ESS_BASE", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))   # project root (ESS_Project_v2)
+BASE = os.environ.get("ESS_ROOT", os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))   # project root (ESS_Project_v2)
 NASA = os.path.join(BASE, "03_data", "datasets", "datasets", "nasa")
 OUT = os.path.join(BASE, "04_results", "soh_nasa")
 CELLS = ["B0005", "B0006", "B0007", "B0018"]

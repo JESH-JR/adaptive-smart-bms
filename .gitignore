@@ -19,3 +19,6 @@ __pycache__/
 # Manuscript under review and earlier drafts (not public)
 05_report/*.pdf
 05_report/archives/
+
+# Live runs from dashboard_v2.py (recreated on every demo)
+**/live_udp/dashboard/
