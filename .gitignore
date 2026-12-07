@@ -1,0 +1,21 @@
+# Large datasets (download separately, see README)
+03_data/datasets/
+*.zip
+
+# MATLAB temp files
+*.autosave
+*.asv
+slprj/
+*.slxc
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Received material and legacy pipeline (kept locally only)
+07_uploads/
+00_ARCHIVE_submitted/early_versions/
+
+# Manuscript under review and earlier drafts (not public)
+05_report/*.pdf
+05_report/archives/
