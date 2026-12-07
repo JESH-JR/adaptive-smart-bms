@@ -1,150 +1,165 @@
 # Drift-Gated Adaptive BMS for EV Battery Packs
 
-**Internal resistance drift detection and adaptive online recalibration for EV battery management systems.** MATLAB/Simulink 98S30P Molicel P45B pack (47.6 kWh) driven through Eco, Normal and Sport cycles; a Python BMS that estimates SOC and SOH, detects ageing with a Mahalanobis test confirmed by a two-of-three persistence rule, recalibrates R0 and capacity online, and explains its learned estimators with SHAP and LIME. The same BMS is rerun, unchanged, on a Panasonic NCR18650BD pack and an A123 LFP pack.
+A battery management system (BMS) that **notices when an EV battery has aged and re-tunes itself**, without being fooled into reporting ageing on a healthy pack.
 
-![MATLAB](https://img.shields.io/badge/MATLAB-R2025a-orange) ![Simulink](https://img.shields.io/badge/Simulink-Simscape%20Battery-blue) ![Python](https://img.shields.io/badge/Python-3.12-green)
+![MATLAB](https://img.shields.io/badge/MATLAB-R2025a-orange) ![Simulink](https://img.shields.io/badge/Simulink-Simscape%20Battery-blue) ![Python](https://img.shields.io/badge/Python-3.12-green) ![Status](https://img.shields.io/badge/paper-under%20review-lightgrey)
 
-> Course project, **23EEE332 Energy Storage Systems**, Department of EEE, Amrita School of Engineering, Coimbatore. Extended into a journal paper (under review, *Journal of Energy Storage*).
-
----
-
-## Team
-
-Bakkiyaraj P, Jeshnu Pranav G, Saarvesh R, Priyadharshan G
-
-**Guide:** Dr. D. Kavitha
+> Simulation study. Course project for **23EEE332 Energy Storage Systems**, Amrita School of Engineering, Coimbatore, extended into a journal paper (under review, *Journal of Energy Storage*).
 
 ---
 
-## System overview
+## Contents
 
-```
-Simulink pack (P45B 98S30P | NCR 98S45P | LFP 108S57P), Eco / Normal / Sport, 1800 s, 10 s samples
-        │  CSV export  or  live UDP (127.0.0.1:5005)
-        ▼
-Python adaptive BMS (bms_pipeline_v2.py)
-   1. Pack → cell scaling, sensor noise (2 mV, 20 mA)
-   2. OCV–SOC curve identified from the fresh run (cubic, or PCHIP for LFP)
-   3. SOC = Coulomb counting + OCV correction (L = 0.2)
-   4. Mahalanobis drift detection (180 s baseline, τ = 3.5, 2-of-3 persistence)
-   5. FFRLS recalibration of R0 (λ = 0.95), capacity from rest points (10 % SOC span guard)
-   6. Monotonic SOH = 0.7 Q/Qn + 0.3 R0,n/R0
-        ├── 30-seed evaluation, matched and independent table plant  (bms_robustness.py, bms_revision2.py)
-        ├── KNN imputation of sensor dropouts                          (knn_imputation.py)
-        ├── ML SOC + SHAP/LIME on LG HG2                               (shap_lime.py)
-        ├── ML SOH + SHAP on NASA cells                                (soh_nasa.py)
-        ▼
-Streamlit dashboards (dashboard.py: P45B; dashboard_v2.py: three packs, live UDP)
-```
+1. [The idea in one minute](#the-idea-in-one-minute)
+2. [Results](#results)
+3. [Quick start (no MATLAB needed)](#quick-start-no-matlab-needed)
+4. [What is in each folder](#what-is-in-each-folder)
+5. [Scripts and what they produce](#scripts-and-what-they-produce)
+6. [Running the Simulink models](#running-the-simulink-models)
+7. [Limitations](#limitations)
+8. [Team and data sources](#team-and-data-sources)
+
+---
+
+## The idea in one minute
+
+A BMS estimates **state of charge (SOC)** and **state of health (SOH)** from voltage, current and temperature, using a model of the cell. As the cell ages, its internal resistance rises and its capacity falls, so a BMS that keeps the fresh-cell model slowly gets SOC wrong.
+
+Updating the model all the time fixes SOC, but it also lets sensor noise pull the model around. On a **healthy** pack that showed up as a false health loss: SOH dropped to 71 % on a pack that had not aged.
+
+This project adds a **gate**: the model is only re-tuned once a statistical test says the cell has really changed.
+
+| Step | What it does |
+|---|---|
+| 1. SOC estimate | Coulomb counting, corrected by the voltage error through the OCV curve |
+| 2. Drift test | Mahalanobis distance of the voltage error; drift is flagged only when **2 of the last 3** samples exceed the threshold (τ = 3.5) |
+| 3. Recalibration | After drift is flagged: resistance R0 by forgetting-factor RLS (λ = 0.95), capacity from rest points spanning ≥ 10 % SOC |
+| 4. Health | SOH = 0.7 × capacity ratio + 0.3 × resistance ratio, never allowed to rise |
+
+The plant is a Simulink model of a **98S30P Molicel P45B pack (47.6 kWh)** in a small car, driven through **Eco, Normal and Sport** cycles. The same BMS is then run, unchanged, on a **Panasonic NCR18650BD** pack and an **A123 LFP** pack.
+
+---
+
+## Results
+
+All numbers are from simulation, averaged over **30 sensor-noise seeds**. Ageing is imposed at t = 300 s: resistance × 2, capacity −20 %.
 
 | | P45B | NCR | LFP |
 |---|---|---|---|
-| Cell | Molicel P45B 21700 | Panasonic NCR18650BD | A123 ANR26650 |
-| Pack | 98S30P, 47.6 kWh | 98S45P, 50.1 kWh | 108S57P, 47.5 kWh |
-| Simulink model | `ESSSimulation.slx` | `ESSSimulation_NCR.slx` | `ESSSimulation_LFP.slx` |
-| BMS nominal R0 | 10 mΩ | 47 mΩ | 15 mΩ |
+| Sport SOC error after ageing, static BMS → gated BMS | 2.00 → **0.55 %** | 3.28 → **1.39 %** | 39.6 → 10.6 % |
+| SOC error reduction on the independent plant (Eco / Normal / Sport) | 22 / 40 / **69 %** | 65 / 74 / **88 %** | 9 / 48 / 28 % |
+| Aged capacity estimated in a deep Sport discharge | within **0.2 %** | within **0.2 %** | 11.5 % high |
+| False alarms on healthy packs / ageing detected | **2.2 % / 96.7 %** | **2.2 % / 100 %** | 81 % / 67 % |
+
+**In short:** the gated BMS works on both nickel-based packs. It fails on LFP, because LFP's flat voltage curve tells the BMS almost nothing about SOC.
+
+<p align="center">
+  <img src="04_results/packs/cross_pack_summary.png" width="900" alt="SOC error of the static and gated BMS for the three packs, and detector false-alarm and detection rates"><br>
+  <em>SOC error of the static (hatched) and gated (solid) BMS for the three packs, and the drift detector's false-alarm and detection rates.</em>
+</p>
+
+<p align="center">
+  <img src="04_results/paper_figures/sport_aged_comparison.png" width="420" alt="Sport cycle with ageing at 300 s: SOC, drift statistic and tracked resistance"><br>
+  <em>P45B, Sport cycle, ageing at 300 s. Top: the static BMS (red) drifts off while the adaptive one (blue) follows the true SOC. Middle: the drift statistic crosses the threshold right after ageing. Bottom: the resistance estimate climbs to the new 20 mΩ.</em>
+</p>
+
+The learned estimators reach **1.7 % SOC RMSE** (random forest, LG HG2 data, random split; about 3–6 % on recordings held out whole) and **2.35 % SOH RMSE** on NASA cells left out of training. A gap-aware KNN fills sensor dropouts with **21 % less current error** than linear interpolation.
 
 ---
 
-## Results (30 seeds, from the files in `04_results`)
+## Quick start (no MATLAB needed)
 
-| | P45B | NCR | LFP |
-|---|---|---|---|
-| Matched plant, step ageing, Sport SOC RMSE static → gated | 2.004 → 0.552 % | 3.284 → 1.390 % | 39.56 → 10.55 % |
-| Table plant, step ageing, reduction vs static (Eco/Normal/Sport) | 22 / 40 / 69 % | 65 / 74 / 88 % | 9 / 48 / 28 % |
-| Capacity estimate error, Sport, step | +0.2 % | +0.2 % | +11.5 % |
-| Detector 2-of-3, τ = 3.5: false alarm / detection | 2.2 / 96.7 % | 2.2 / 100 % | 81.1 / 66.7 % |
+The Simulink exports are already in `03_data`, so the Python side runs on its own.
 
-Learned estimators: RF SOC on LG HG2 1.72 % RMSE (random split); linear SOH on EVDT 2.35 % RMSE on unseen NASA cells. Imputation: gap-aware hybrid KNN lowers burst-dropout current error by 21 % with vehicle speed from CAN.
+```bash
+git clone https://github.com/JESH-JR/adaptive-smart-bms.git
+cd adaptive-smart-bms/02_scripts/python
+pip install -r requirements.txt
 
-Some analyses of the final paper (`05_report`) are not in this repository yet; see the TODO list in [`CHANGELOG.md`](CHANGELOG.md).
+python bms_pipeline_v2.py        # run the BMS on all three drive cycles (a few seconds)
+streamlit run dashboard_v2.py    # open the dashboard in your browser
+```
+
+`bms_pipeline_v2.py` prints a table and writes plots to `04_results/adaptive_bms/`. With the default settings it reproduces the stored results exactly; for example, Sport adaptive SOC RMSE is 0.483 %.
+
+In the dashboard, pick a pack in the sidebar. To watch the BMS run live, open the **Live UDP** tab, press **Start listening**, then **Send demo stream**.
 
 ---
 
-## Repository structure
+## What is in each folder
 
-```
-├── 00_ARCHIVE_submitted/     initial model from the planning stage
-├── 01_model/                 Simulink models and Battery Builder libraries
-│   ├── ESSSimulation.slx, P45B_98S30P_Library_lib.slx, +P45B_98S30P_Library/
-│   ├── ESSSimulation_NCR.slx, NCR18650BD_98S45P_Library*, +NCR18650BD_98S45P_Library*/
-│   ├── ESSSimulation_LFP.slx, ANR26650_108S57P_Library*, +ANR26650_108S57P_Library*/
-│   └── _archive/             ESSSimulation.slx.original, library zip
-├── 02_scripts/
-│   ├── matlab/               drive profiles, run_mode / run_pack, export_timeseries, pack builders, UDP senders
-│   └── python/               BMS, robustness and revision studies, figures, imputation, SOC/SOH models, dashboards
-│       ├── ess_paths.py      every folder of the project in one place (packs, data, results)
-│       └── tools/            per-pack tables, reports, cross-pack comparison, run_pack_analysis.sh
-├── 03_data/
-│   ├── simulink_exports/     P45B Eco/Normal/Sport_timeseries.csv
-│   ├── udp_streams/          P45B *_fresh_stream.csv, *_aged_stream.csv
-│   ├── packs/NCR, packs/LFP/ NCR and LFP exports and streams
-│   ├── drive_profiles/       EV_DriveProfiles.mat (Signal Editor)
-│   └── datasets/             LG HG2, NASA PCoE, … (not in git, > 1 GB)
-├── 04_results/
-│   ├── adaptive_bms/         P45B seed-42 runs, summary.csv, ocv_fit.png
-│   ├── robustness/, revision2/   P45B 30-seed, table plant, detector rules, capacity guard, paired tests
-│   ├── paper_figures/, imputation*/, soh_nasa/, xai_soc_lghg2/, live_udp/, simulink_pack/
-│   └── packs/<NCR|LFP|LFP_polynomial_OCV>/   same layout per pack + report/ (tables, figures)
-├── 05_report/                end-sem presentation (paper PDFs are kept locally)
-├── 06_admin/                 end-sem handover notes, Priyadharshan's README of 22 Nov 2026
-├── CHANGELOG.md
-└── setup_paths.m             sets MATLAB paths and cd's into 01_model
-```
+| Folder | Contents |
+|---|---|
+| `01_model/` | Simulink models of the three packs and their Battery Builder libraries |
+| `02_scripts/matlab/` | Drive profiles, simulation runs, CSV export, pack builders, UDP sender |
+| `02_scripts/python/` | The BMS, robustness studies, figures, imputation, SOC/SOH models, dashboards |
+| `03_data/` | Simulink exports (`simulink_exports/`, `packs/`), UDP streams, drive profiles |
+| `04_results/` | Everything the scripts write: P45B results at the top level, NCR and LFP under `packs/` |
+| `05_report/` | End-semester presentation |
+| `06_admin/` | Handover notes |
+| `CHANGELOG.md` | History, and which paper sections are not in this repository yet |
 
-Python finds every folder through `02_scripts/python/ess_paths.py`. The pack is chosen with `ESS_PACK` (`P45B` default, `NCR`, `LFP`) and the OCV fit with `ESS_OCV` (`poly` default, `pchip`). `ESS_ROOT` and `ESS_RESULTS` override the project root and the results folder, for example for a test run.
+The public datasets (LG HG2, NASA) are not included because they are over 1 GB. They are only needed for `shap_lime.py` and `soh_nasa.py`; see [Team and data sources](#team-and-data-sources).
 
 ---
 
-## How to run
+## Scripts and what they produce
 
-**Requirements:** MATLAB **R2025a** with Simulink, Simscape and Simscape Battery; Python 3.12.
+Run from `02_scripts/python`.
 
+| Script | What it does | Output folder |
+|---|---|---|
+| `bms_pipeline_v2.py` | Fresh, aged-static and aged-adaptive BMS on all three cycles (seed 42) | `04_results/adaptive_bms/` |
+| `bms_robustness.py` | 30 seeds, independent table plant, threshold sweep, sensor offset (slow) | `04_results/robustness/` |
+| `bms_revision2.py` | 2-of-3 detector rule, capacity guard, paired statistical tests | `04_results/revision2/` |
+| `make_paper_figures.py`, `make_extra_figures.py` | Paper-style figures | `04_results/paper_figures/` |
+| `knn_imputation.py --can` | Sensor-dropout benchmark (linear vs KNN vs hybrid) | `04_results/imputation_can/` |
+| `shap_lime.py` | Random-forest SOC on LG HG2, explained with SHAP and LIME | `04_results/xai_soc_lghg2/` |
+| `soh_nasa.py` | SOH models on NASA cells, leave-one-cell-out | `04_results/soh_nasa/` |
+| `dashboard_v2.py` | Streamlit dashboard, three packs, live UDP | – |
+| `tools/run_pack_analysis.sh NCR` | All of the above for one extra pack (about 20 min) | `04_results/packs/NCR/` |
+
+**Choosing a pack:** set `ESS_PACK` to `P45B` (default), `NCR` or `LFP`. For LFP, also set `ESS_OCV=pchip`, as in the paper.
+
+```bash
+ESS_PACK=NCR python bms_pipeline_v2.py                 # macOS / Linux / Git Bash
+$env:ESS_PACK="NCR"; python bms_pipeline_v2.py         # Windows PowerShell
 ```
-pip install -r 02_scripts/python/requirements.txt
-```
 
-Datasets: extract `03_data/datasets.zip` into `03_data/datasets/`.
+All folder paths are defined in one file, `02_scripts/python/ess_paths.py`.
 
-**MATLAB:**
+---
+
+## Running the Simulink models
+
+Needs MATLAB **R2025a** with Simulink, Simscape and Simscape Battery.
 
 ```matlab
-cd <ESS_Project_v2>
-setup_paths
-export_timeseries      % P45B -> 03_data/simulink_exports
-run_pack('NCR')        % NCR  -> 03_data/packs/NCR, 04_results/packs/NCR/simulink_pack
-run_pack('LFP')
+cd adaptive-smart-bms
+setup_paths            % adds the folders to the path and opens 01_model
+export_timeseries      % P45B, three cycles  -> 03_data/simulink_exports
+run_pack('NCR')        % NCR pack            -> 03_data/packs/NCR
+run_pack('LFP')        % LFP pack            -> 03_data/packs/LFP
 ```
 
-**Python** (from `02_scripts/python`):
-
-```
-python bms_pipeline_v2.py       # P45B seed-42 runs        -> 04_results/adaptive_bms
-python bms_robustness.py        # 30 seeds, table plant    -> 04_results/robustness   (long)
-python bms_revision2.py         # detector rules, capacity guard, paired tests -> 04_results/revision2
-python make_paper_figures.py && python make_extra_figures.py
-python knn_imputation.py --can  # -> 04_results/imputation_can
-python shap_lime.py; python soh_nasa.py
-bash tools/run_pack_analysis.sh NCR poly     # everything above for one pack (about 20 min)
-bash tools/run_pack_analysis.sh LFP pchip
-streamlit run dashboard_v2.py   # three packs, playback, live UDP
-```
-
-**Live demo:** `streamlit run dashboard_v2.py` → Live UDP tab → *Start listening* → *Send demo stream*, or in MATLAB `setup_paths`, then `udp_stream_pack`.
+To stream to the dashboard from MATLAB instead of the demo button, run `udp_stream_pack` (set the pack and mode at the top of the file).
 
 ---
 
 ## Limitations
 
-- All results are simulated; no measured battery data were used to evaluate the BMS.
-- The custom drive cycles use a narrow SOC window, so capacity is identifiable only in deep discharge.
-- The method does not transfer to LFP cells without a finer OCV table (flat voltage plateau).
-- Ageing is imposed numerically and compresses months of degradation into one run.
+- **Simulation only.** The ageing is imposed numerically and no measured battery data were used to evaluate the BMS.
+- **Narrow SOC window.** The custom cycles drain little charge, so capacity can only be identified in deep discharge.
+- **Not chemistry-independent.** LFP needs a finer OCV table than the 5 % one used here.
+- **Average-cell model.** Ageing confined to a few cells in the pack is not detected.
 
 ---
 
-## Data sources
+## Team and data sources
 
-- LG 18650HG2 Li-ion battery data, P. Kollmeyer et al., McMaster University (Mendeley Data, doi:10.17632/cp3473x7xv.3)
-- NASA Ames Prognostics Center of Excellence battery data set (B. Saha and K. Goebel)
-- Panasonic NCR18650BD and A123 ANR26650 cell data from the Simscape Battery part collection (MATLAB R2025a)
+**Authors:** Bakkiyaraj P, Jeshnu Pranav G, Saarvesh R, Priyadharshan G. **Guide:** Dr. D. Kavitha, Department of EEE, Amrita School of Engineering, Coimbatore.
+
+**Data:**
+- LG 18650HG2 Li-ion battery data, P. Kollmeyer et al., McMaster University, Mendeley Data, doi:10.17632/cp3473x7xv.3. Extract into `03_data/datasets/lg_hg2_data/`.
+- NASA Ames Prognostics Center of Excellence battery data set (B. Saha and K. Goebel). Place `B0005.mat`, `B0006.mat`, `B0007.mat` and `B0018.mat` in `03_data/datasets/datasets/nasa/`.
+- Panasonic NCR18650BD and A123 ANR26650 cell data from the Simscape Battery part collection (MATLAB R2025a).
